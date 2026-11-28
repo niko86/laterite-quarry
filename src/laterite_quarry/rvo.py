@@ -1,0 +1,72 @@
+"""Netherlands Enterprise Agency (RVO): offshore wind site-investigation data.
+
+RVO has no data API and its robots.txt disallows ``/search``, so this source is
+a hand-curated catalogue of direct file links and nothing else. Coverage is
+whatever the catalogue lists; extending it is a reviewed edit, not a crawl.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from importlib import resources
+
+from . import store
+from .http import PoliteClient
+
+
+class MissingExtra(Exception):
+    pass
+
+
+def catalogue() -> dict:
+    text = (
+        resources.files(__package__).joinpath("rvo_catalogue.json").read_text("utf-8")
+    )
+    return json.loads(text)
+
+
+def entry(name: str) -> dict | None:
+    return next((d for d in catalogue()["datasets"] if d["name"] == name), None)
+
+
+def pull(client: PoliteClient, item: dict) -> dict:
+    if item["format"] != "7z":
+        raise ValueError(f"unsupported archive format: {item['format']}")
+    try:
+        import py7zr
+    except ImportError as e:
+        raise MissingExtra(
+            "RVO archives are .7z; install the extra: pip install 'laterite-quarry[rvo]'"
+        ) from e
+    cat = catalogue()
+    directory = store.dataset_dir("rvo", item["name"])
+    body = client.get(item["url"])
+    files: list[str] = []
+    refused = 0
+    with py7zr.SevenZipFile(io.BytesIO(body)) as archive:
+        names = archive.getnames()
+        wanted = [n for n in names if store.safe_member(n) is not None]
+        refused = len(names) - len(wanted)
+        directory.mkdir(parents=True, exist_ok=True)
+        archive.extract(path=directory, targets=wanted)
+    files = sorted(
+        str(p.relative_to(directory))
+        for p in directory.rglob("*")
+        if p.is_file() and p.name != "dataset.json"
+    )
+    record = {
+        "source": "rvo",
+        "name": item["name"],
+        "title": item["title"],
+        "files": files,
+        "refused_archive_members": refused,
+        "fetched_at": store.now(),
+        "requests": client.requests_made,
+        "licence": cat["licence"],
+        "licence_url": cat["licence_url"],
+        "attribution": f"Source: Netherlands Enterprise Agency (RVO), data by {item['contractor']}",
+        "origin": item["listed_on"],
+    }
+    store.write_record(directory, record)
+    return record

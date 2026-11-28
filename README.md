@@ -1,0 +1,65 @@
+# laterite-quarry
+
+`quarry` pulls public AGS4 geotechnical datasets into a local mirror, keeps
+their licence with them, and stays out of the way of the sites it reads.
+
+[laterite-forge](https://github.com/niko86/laterite-forge) makes synthetic AGS4
+data. Quarry digs up the real thing. Both feed
+[laterite](https://github.com/niko86/laterite), which reads and validates it.
+
+**Status: early scaffold.** Not published to PyPI.
+
+## Sources
+
+| Source | What | How it is reached |
+|---|---|---|
+| `bgs` | British Geological Survey AGS exports, by area | The BGS AGS export API |
+| `rvo` | Dutch offshore wind site investigations (Fugro) | A hand-curated list of direct file links |
+
+## Use
+
+```bash
+quarry bgs count --bbox -0.133,51.514,-0.127,51.518
+quarry bgs pull tcr --bbox -0.133,51.514,-0.127,51.518 --dry-run
+quarry bgs pull tcr --bbox -0.133,51.514,-0.127,51.518
+quarry rvo list
+quarry rvo pull hkz-wfs3-bh        # needs the [rvo] extra for .7z
+quarry list
+quarry check bgs/tcr               # validate with laterite
+quarry cite bgs/tcr                # licence and attribution line
+```
+
+`--bbox` is `west,south,east,north` in decimal degrees. Add `--json` for a
+provenance envelope (`meta.source` is `live` or `local`), or `--agent` for the
+same in compact form.
+
+## Being a good citizen
+
+These are enforced in code, in one place (`http.py`), not left to the caller.
+
+- One request at a time, with a pause between requests to the same host.
+- A bounded number of retries with backoff, then a clean failure.
+- A request budget per run; exceeding it stops the run.
+- Nothing is fetched twice: a mirrored dataset is reused unless `--refresh`.
+- A pull counts first and refuses an area over `--max-holes`.
+- A User-Agent naming this tool and this repository.
+- RVO's `robots.txt` disallows `/search`, so the tool never searches or crawls
+  that site. It fetches only links in `rvo_catalogue.json`.
+- Whatever a run drops (cells it could not split, archive members it refused,
+  files it did not check) is reported in its output.
+
+## Licences
+
+This code is MIT. The data is not ours: each mirrored dataset records its own
+licence and attribution, and `quarry cite` prints them. No data files are
+distributed in this repository.
+
+- BGS exports state the Open Government Licence v3.0 in the metadata file
+  inside each download.
+- RVO states CC0 1.0 for its site content unless a document says otherwise.
+
+## Exit codes
+
+`0` ok · `1` findings (`check`) · `2` usage error · `3` not found · `5` pull
+refused by its size cap, or a missing optional dependency · `7` upstream
+failure or request budget spent.

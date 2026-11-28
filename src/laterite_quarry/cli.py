@@ -1,0 +1,315 @@
+"""``quarry``: pull public AGS4 datasets into a local mirror, politely.
+
+Exit codes follow ``lat`` where the meaning is shared: 0 ok · 1 findings
+(``check``) · 2 usage error · 3 not found · 5 a pull refused by its own size
+cap, or a missing optional dependency · 7 the upstream site failed or the
+request budget ran out.
+
+Every command prints a provenance envelope under ``--json``:
+``{"meta": {"source": "live" | "local", ...}, "results": ...}``. ``--agent`` is
+``--json`` in compact form, for a caller that pays per token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__, bgs, rvo, store
+from .http import USER_AGENT, BudgetExceeded, PoliteClient, UpstreamError
+
+OK, FINDINGS, NOT_FOUND, BAD_ARGS, UPSTREAM = 0, 1, 3, 5, 7
+
+
+def _bbox(text: str) -> bgs.Bbox:
+    try:
+        w, s, e, n = (float(x) for x in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "expected west,south,east,north in decimal degrees"
+        ) from None
+    if not (-180 <= w < e <= 180 and -90 <= s < n <= 90):
+        raise argparse.ArgumentTypeError(
+            "bbox must be lon/lat with west<east, south<north"
+        )
+    return (w, s, e, n)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print a JSON envelope")
+    common.add_argument("--agent", action="store_true", help="compact JSON, no prose")
+    common.add_argument("--select", help="comma-separated fields to keep in results")
+    net = argparse.ArgumentParser(add_help=False)
+    net.add_argument(
+        "--interval",
+        type=float,
+        default=2.0,
+        help="seconds between requests to one host",
+    )
+    net.add_argument(
+        "--budget", type=int, default=40, help="most requests this run may make"
+    )
+
+    p = argparse.ArgumentParser(prog="quarry", description=__doc__.split("\n\n")[0])
+    p.add_argument("--version", action="version", version=f"quarry {__version__}")
+    sub = p.add_subparsers(dest="verb", required=True)
+
+    b = sub.add_parser(
+        "bgs", help="British Geological Survey AGS export"
+    ).add_subparsers(dest="action", required=True)
+    c = b.add_parser("count", parents=[common, net], help="count boreholes in an area")
+    c.add_argument("--bbox", type=_bbox, required=True)
+    pl = b.add_parser(
+        "pull", parents=[common, net], help="download an area into the mirror"
+    )
+    pl.add_argument("name", help="what to call this dataset locally")
+    pl.add_argument("--bbox", type=_bbox, required=True)
+    pl.add_argument(
+        "--max-holes", type=int, default=200, help="refuse areas holding more than this"
+    )
+    pl.add_argument(
+        "--dry-run", action="store_true", help="plan and report, download nothing"
+    )
+    pl.add_argument(
+        "--refresh", action="store_true", help="fetch again even if mirrored"
+    )
+
+    r = sub.add_parser(
+        "rvo", help="RVO offshore wind datasets (curated list)"
+    ).add_subparsers(dest="action", required=True)
+    r.add_parser("list", parents=[common], help="list the catalogue")
+    rp = r.add_parser(
+        "pull", parents=[common, net], help="download one catalogue dataset"
+    )
+    rp.add_argument("name")
+    rp.add_argument("--dry-run", action="store_true")
+    rp.add_argument("--refresh", action="store_true")
+
+    sub.add_parser("list", parents=[common], help="list mirrored datasets")
+    ci = sub.add_parser(
+        "cite", parents=[common], help="licence and attribution for a dataset"
+    )
+    ci.add_argument("dataset", help="source/name, e.g. bgs/euston")
+    ch = sub.add_parser(
+        "check", parents=[common], help="validate a mirrored dataset with laterite"
+    )
+    ch.add_argument("dataset")
+    sub.add_parser(
+        "doctor", parents=[common], help="show configuration; makes no requests"
+    )
+    return p
+
+
+def _emit(args: argparse.Namespace, meta: dict, results, text: str) -> None:
+    if args.select and isinstance(results, list):
+        keep = args.select.split(",")
+        results = [{k: row[k] for k in keep if k in row} for row in results]
+    if args.agent:
+        print(json.dumps({"meta": meta, "results": results}, separators=(",", ":")))
+    elif args.json:
+        print(json.dumps({"meta": meta, "results": results}, indent=2))
+    else:
+        print(text)
+
+
+def _client(args: argparse.Namespace) -> PoliteClient:
+    return PoliteClient(min_interval=args.interval, budget=args.budget)
+
+
+def _find(dataset: str) -> tuple[Path, dict] | None:
+    source, _, name = dataset.partition("/")
+    if not name:
+        return None
+    directory = store.dataset_dir(source, name)
+    record = store.read_record(directory)
+    return (directory, record) if record else None
+
+
+def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
+    live = lambda c: {
+        "source": "live",
+        "fetched_at": store.now(),
+        "requests": c.requests_made,
+    }
+    local = {"source": "local"}
+
+    if args.verb == "bgs" and args.action == "count":
+        client = client or _client(args)
+        n = bgs.count(client, args.bbox)
+        _emit(args, live(client), {"boreholes": n}, f"{n} boreholes")
+        return OK
+
+    if args.verb == "bgs" and args.action == "pull":
+        directory = store.dataset_dir("bgs", args.name)
+        have = store.read_record(directory)
+        if have and not args.refresh:
+            _emit(
+                args,
+                {**local, "synced_at": have["fetched_at"]},
+                have,
+                f"bgs/{args.name} already mirrored ({have['fetched_at']}); --refresh to fetch again",
+            )
+            return OK
+        client = client or _client(args)
+        try:
+            p = bgs.plan(client, args.bbox, args.max_holes)
+        except bgs.TooLarge as e:
+            print(f"quarry: {e}", file=sys.stderr)
+            return BAD_ARGS
+        skipped = sum(n for _c, n in p.skipped)
+        summary = (
+            f"{p.total} boreholes in {len(p.cells)} download(s); "
+            f"{len(p.skipped)} cell(s) skipped holding {skipped} borehole(s)"
+        )
+        if args.dry_run:
+            plan = {
+                "boreholes": p.total,
+                "downloads": len(p.cells),
+                "skipped_boreholes": skipped,
+            }
+            _emit(args, live(client), plan, f"would fetch {summary}")
+            return OK
+        record = bgs.pull(client, args.name, args.bbox, p)
+        _emit(
+            args,
+            live(client),
+            record,
+            f"mirrored bgs/{args.name}: {summary}; {len(record['files'])} file(s) in {directory}",
+        )
+        return OK
+
+    if args.verb == "rvo" and args.action == "list":
+        rows = rvo.catalogue()["datasets"]
+        _emit(
+            args, local, rows, "\n".join(f"{d['name']:<14} {d['title']}" for d in rows)
+        )
+        return OK
+
+    if args.verb == "rvo" and args.action == "pull":
+        item = rvo.entry(args.name)
+        if item is None:
+            print(
+                f"quarry: no RVO dataset named {args.name!r}; see `quarry rvo list`",
+                file=sys.stderr,
+            )
+            return NOT_FOUND
+        have = store.read_record(store.dataset_dir("rvo", args.name))
+        if have and not args.refresh:
+            _emit(
+                args,
+                {**local, "synced_at": have["fetched_at"]},
+                have,
+                f"rvo/{args.name} already mirrored ({have['fetched_at']}); --refresh to fetch again",
+            )
+            return OK
+        if args.dry_run:
+            _emit(
+                args,
+                local,
+                {"downloads": 1, "url": item["url"]},
+                f"would fetch 1 archive: {item['url']}",
+            )
+            return OK
+        client = client or _client(args)
+        try:
+            record = rvo.pull(client, item)
+        except rvo.MissingExtra as e:
+            print(f"quarry: {e}", file=sys.stderr)
+            return BAD_ARGS
+        _emit(
+            args,
+            live(client),
+            record,
+            f"mirrored rvo/{args.name}: {len(record['files'])} file(s)",
+        )
+        return OK
+
+    if args.verb == "list":
+        rows = store.records()
+        text = "\n".join(
+            f"{r['source']}/{r['name']:<20} {len(r['files']):>4} files  {r['fetched_at']}"
+            for r in rows
+        )
+        _emit(args, local, rows, text or "nothing mirrored yet")
+        return OK
+
+    if args.verb == "doctor":
+        info = {
+            "version": __version__,
+            "home": str(store.home()),
+            "user_agent": USER_AGENT,
+            "mirrored": len(store.records()),
+        }
+        _emit(args, local, info, "\n".join(f"{k}: {v}" for k, v in info.items()))
+        return OK
+
+    found = _find(args.dataset)
+    if found is None:
+        print(
+            f"quarry: {args.dataset!r} is not mirrored; see `quarry list`",
+            file=sys.stderr,
+        )
+        return NOT_FOUND
+    directory, record = found
+
+    if args.verb == "cite":
+        cite = {
+            k: record[k]
+            for k in ("attribution", "licence", "licence_url", "origin", "fetched_at")
+        }
+        text = f"{cite['attribution']}. Licence: {cite['licence']} ({cite['licence_url']}). Retrieved {cite['fetched_at'][:10]} from {cite['origin']}"
+        _emit(args, local, cite, text)
+        return OK
+
+    # check
+    import laterite
+
+    rows, errors, skipped = [], 0, 0
+    for rel in record["files"]:
+        if not rel.lower().endswith(".ags"):
+            skipped += 1
+            continue
+        report = laterite.read(directory / rel).validate().report
+        errors += report.errors
+        rows.append(
+            {
+                "file": rel,
+                "errors": report.errors,
+                "warnings": report.warnings,
+                "rules": {k: len(v) for k, v in report.by_rule().items()},
+            }
+        )
+    text = "\n".join(
+        f"{r['errors']:>6} errors {r['warnings']:>4} warnings  {r['file']}"
+        for r in rows
+    )
+    _emit(
+        args,
+        {**local, "skipped_non_ags": skipped},
+        rows,
+        f"{text}\n{len(rows)} AGS file(s) checked, {skipped} non-AGS file(s) skipped",
+    )
+    return FINDINGS if errors else OK
+
+
+def main(argv: list[str] | None = None, client: PoliteClient | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Most of Britain is west of Greenwich, so a bbox usually starts with a minus
+    # sign, which argparse would read as an option. Bind the value to its flag.
+    for i in range(len(argv) - 1):
+        if argv[i] == "--bbox":
+            argv[i : i + 2] = [f"--bbox={argv[i + 1]}"]
+            break
+    args = _build_parser().parse_args(argv)
+    try:
+        return _run(args, client)
+    except (UpstreamError, BudgetExceeded) as e:
+        print(f"quarry: {e}", file=sys.stderr)
+        return UPSTREAM
+
+
+if __name__ == "__main__":
+    sys.exit(main())

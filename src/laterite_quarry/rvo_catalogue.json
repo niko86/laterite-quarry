@@ -1,0 +1,25 @@
+{
+  "_comment": "Hand-curated. offshorewind.rvo.nl disallows /search in robots.txt, so this tool never searches or crawls the site: it fetches only the direct file links listed here.",
+  "licence": "CC0 1.0 unless a document states otherwise",
+  "licence_url": "https://offshorewind.rvo.nl/page/view/eafc0e1c-907d-4ecb-919d-69bd7411e4b8/copyright",
+  "datasets": [
+    {
+      "name": "hkz-wfs3-bh",
+      "title": "Hollandse Kust (zuid) Wind Farm Site III: geotechnical borehole locations, AGS 4.0",
+      "contractor": "Fugro",
+      "listed_on": "https://offshorewind.rvo.nl/page/view/95de144c-8454-47c2-9e4c-2cb1ef2a6c44/soil-hollandse-kust-zuid",
+      "url": "https://offshorewind.rvo.nl/file/download/3784d3dd-52e8-4dc3-a10d-4240375f2830/1527577725hkz_20170721_febv_geotechnical%20borehole%20locations%20wfs%20iii_bh_ags4.0_v03_f.7z",
+      "format": "7z",
+      "checked": "2026-11-27"
+    },
+    {
+      "name": "hkz-wfs4-bh",
+      "title": "Hollandse Kust (zuid) Wind Farm Site IV: geotechnical borehole locations, AGS 4.0",
+      "contractor": "Fugro",
+      "listed_on": "https://offshorewind.rvo.nl/page/view/95de144c-8454-47c2-9e4c-2cb1ef2a6c44/soil-hollandse-kust-zuid",
+      "url": "https://offshorewind.rvo.nl/file/download/fdb57619-94a8-4f86-b86d-6c718352c922/1527577785hkz_20170721_febv_geotechnical%20borehole%20locations%20wfs%20iv_bh_ags4.0_v03_f.7z",
+      "format": "7z",
+      "checked": null
+    }
+  ]
+}
