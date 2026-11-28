@@ -1,23 +1,33 @@
 name: Release
 
-# Pushing a version tag (v0.1.0) builds the package and uploads it to PyPI
-# through trusted publishing: PyPI trusts this workflow in this repository, so
-# there is no API token to store or leak.
+# Run this by hand (Actions > Release > Run workflow) on main. It builds the
+# version in pyproject.toml, uploads it to PyPI through trusted publishing (PyPI
+# trusts this workflow in this repository, so there is no API token to store or
+# leak), and only then tags the commit and opens the GitHub release.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
+      - name: Releases are cut from main
+        run: test "${GITHUB_REF}" = "refs/heads/main"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: The tag must match the package version
-        run: test "v$(uv version --short)" = "${GITHUB_REF_NAME}"
+      - id: version
+        run: echo "version=$(uv version --short)" >> "$GITHUB_OUTPUT"
+      - name: This version must not be tagged already
+        run: test -z "$(git ls-remote --tags origin "refs/tags/v${{ steps.version.outputs.version }}")"
       - run: uv build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -36,3 +46,22 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+
+  tag:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dist
+          path: dist/
+      - name: Tag the commit and open the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: >
+          gh release create "v${VERSION}" dist/*
+          --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}"
+          --title "v${VERSION}" --generate-notes
