@@ -17,3 +17,6 @@ First release.
   only ever replace its own folder in the mirror.
 - `quarry holes`: an index of every borehole in a dataset, de-duplicated on
   BGS's own identifier, so a hole on a shared cell edge is counted once.
+- `--files as-sent | per-project | archives` chooses how a pull is laid out;
+  `per-project` merges a project's pieces into one AGS4 file.
+- The gap between requests holds between runs, and `--interval` has a floor.

@@ -463,3 +463,110 @@ def test_holes_needs_an_index(capsys, quarry_home):
     cli.main(["bgs", "pull", "site", "--bbox", "0,0,1,1"], client=c)
     (quarry_home / "bgs" / "site" / "holes.json").unlink()
     assert cli.main(["holes", "bgs/site"]) == cli.NOT_FOUND
+
+
+def test_per_project_merges_a_projects_pieces_into_one_file(capsys, quarry_home):
+    c, _ = client(EdgeBGS(), budget=100)
+    argv = [
+        "bgs",
+        "pull",
+        "line",
+        "--bbox",
+        "0,0,1,1",
+        "--files",
+        "per-project",
+        "--agent",
+    ]
+    assert cli.main(argv, client=c) == cli.OK
+    record = json.loads(capsys.readouterr().out)["results"]
+    assert record["layout"] == "per-project" and record["unmerged_projects"] == {}
+    assert [f for f in record["files"] if f.endswith(".ags")] == ["projects/proj1.ags"]
+    assert record["boreholes_unique"] == 60 and record["duplicate_holes"] == 0
+    assert not list((quarry_home / "bgs" / "line").rglob("cell*/*.ags"))
+
+
+def test_a_project_that_will_not_merge_is_left_as_sent(
+    capsys, quarry_home, monkeypatch
+):
+    import laterite
+
+    def refuse(*sources, **options):
+        raise laterite.MergeConflictError("types differ")
+
+    monkeypatch.setattr(laterite, "merge", refuse)
+    c, _ = client(EdgeBGS(), budget=100)
+    argv = [
+        "bgs",
+        "pull",
+        "line",
+        "--bbox",
+        "0,0,1,1",
+        "--files",
+        "per-project",
+        "--agent",
+    ]
+    assert cli.main(argv, client=c) == cli.OK
+    record = json.loads(capsys.readouterr().out)["results"]
+    assert "proj1.ags" in record["unmerged_projects"]
+    assert len([f for f in record["files"] if f.endswith("proj1.ags")]) > 1
+
+
+def test_archives_keeps_the_downloads_unopened(capsys, quarry_home):
+    c, _ = client(FakeBGS([(0.2, 0.2)]))
+    argv = [
+        "bgs",
+        "pull",
+        "site",
+        "--bbox",
+        "0,0,1,1",
+        "--files",
+        "archives",
+        "--agent",
+    ]
+    assert cli.main(argv, client=c) == cli.OK
+    record = json.loads(capsys.readouterr().out)["results"]
+    assert record["files"] == ["cell000.zip"]
+    assert zipfile.is_zipfile(quarry_home / "bgs" / "site" / "cell000.zip")
+
+
+def test_rvo_per_project_merges_the_borehole_files(capsys, tmp_path):
+    py7zr = pytest.importorskip("py7zr")
+    buf = io.BytesIO()
+    with py7zr.SevenZipFile(buf, "w") as z:
+        for hole in ("BH01", "BH02"):
+            src = tmp_path / f"{hole}.AGS"
+            src.write_text(ags_text("N1", [(hole, hole)]))
+            z.write(src, f"{hole}.AGS")
+    c, _ = client(lambda u, t: (200, buf.getvalue(), {}))
+    argv = ["rvo", "pull", "hkz-wfs3-bh", "--files", "per-project", "--agent"]
+    assert cli.main(argv, client=c) == cli.OK
+    record = json.loads(capsys.readouterr().out)["results"]
+    assert record["files"] == ["projects/hkz-wfs3-bh.ags"]
+    assert record["boreholes_unique"] == 2
+
+
+def test_the_gap_between_requests_has_a_floor():
+    with pytest.raises(SystemExit):
+        cli.main(["bgs", "count", "--bbox", "0,0,1,1", "--interval", "0.1"])
+
+
+def test_the_gap_holds_between_runs(tmp_path):
+    stamps = tmp_path / "last.json"
+    now = [1000.0]
+    slept = []
+
+    def make():
+        return PoliteClient(
+            opener=lambda u, t: (200, b"x", {}), sleep=slept.append,
+            clock=lambda: 0.0, wall=lambda: now[0], stamps=stamps, min_interval=2.0,
+        )  # fmt: skip
+
+    make().get("https://agsapi.bgs.ac.uk/1")
+    now[0] += 0.5  # a second process starts half a second later
+    make().get("https://agsapi.bgs.ac.uk/2")
+    assert slept == [1.5]
+    now[0] += 60
+    make().get(
+        "https://offshorewind.rvo.nl/file/download/x"
+    )  # another host waits for nobody
+    assert slept == [1.5]

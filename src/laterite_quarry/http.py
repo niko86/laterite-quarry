@@ -9,6 +9,7 @@ per run, and a User-Agent that says who is calling and where to complain.
 from __future__ import annotations
 
 import http.client
+import json
 import math
 import time
 import urllib.error
@@ -17,6 +18,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.client import HTTPMessage
+from pathlib import Path
 from typing import IO
 
 from . import REPO_URL, __version__
@@ -97,6 +99,8 @@ class PoliteClient:
     opener: Callable[[str, float], tuple[int, bytes, dict[str, str]]] = _urlopen
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    wall: Callable[[], float] = time.time
+    stamps: Path | None = None  # where the time of the last request per host is kept
     requests_made: int = 0
     _last: dict[str, float] = field(default_factory=dict)
 
@@ -132,11 +136,35 @@ class PoliteClient:
 
     def _wait_turn(self, host: str) -> None:
         last = self._last.get(host)
-        if last is not None:
-            gap = self.min_interval - (self.clock() - last)
-            if gap > 0:
-                self.sleep(gap)
+        gap = 0.0 if last is None else self.min_interval - (self.clock() - last)
+        if self.stamps is not None:
+            # The gap also holds between runs: a script calling this tool in a
+            # loop is one client to the site, however many processes it starts.
+            since = self.wall() - _read_stamps(self.stamps).get(host, 0.0)
+            if since >= 0:
+                gap = max(gap, self.min_interval - since)
+        if gap > 0:
+            self.sleep(gap)
         self._last[host] = self.clock()
+        if self.stamps is not None:
+            _write_stamp(self.stamps, host, self.wall())
+
+
+def _read_stamps(path: Path) -> dict[str, float]:
+    try:
+        data = json.loads(path.read_text("utf-8"))
+        return {str(k): float(v) for k, v in data.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _write_stamp(path: Path, host: str, when: float) -> None:
+    stamps = {**_read_stamps(path), host: when}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(stamps), "utf-8")
+    except OSError:
+        pass  # spacing between runs is a courtesy; failing to record it must not stop a pull
 
 
 def _retry_after(headers: dict[str, str]) -> float:

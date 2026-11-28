@@ -58,6 +58,20 @@ quarry cite bgs/tcr                # licence and attribution line
 provenance envelope (`meta.source` is `live` or `local`), or `--agent` for the
 same in compact form.
 
+## How the files are laid out
+
+`--files` on a pull chooses what lands in the mirror:
+
+| `--files` | What you get |
+|---|---|
+| `as-sent` (default) | Every file exactly as the source supplied it. BGS: a file per project per cell. RVO: a file per borehole. |
+| `per-project` | One AGS4 file per project in `projects/`, merged with laterite. Rows are matched by their KEY headings, so a borehole supplied twice lands once. |
+| `archives` (BGS only) | The downloaded zips, unopened. |
+
+A merged file is written by laterite, so it is not byte-for-byte what the
+source sent, though no value is changed. A project that will not merge cleanly
+is kept as sent and named in the pull's output.
+
 ## From Python
 
 ```python
@@ -78,11 +92,19 @@ uv run --with "laterite-quarry[rvo]" holes.py
 
 ## Being a good citizen
 
-These are enforced in code, in one place (`http.py`), not left to the caller.
+Neither site publishes a rate limit. BGS's service code has no rate limiter,
+only its cap of 50 boreholes per export; neither site sends rate-limit headers,
+and neither `robots.txt` sets a crawl delay. BGS's terms forbid anything
+resembling a denial-of-service attack. So this tool sets its own limit, and
+enforces it in one place (`http.py`):
 
-- One request at a time, with a pause between requests to the same host.
-- A bounded number of retries with backoff, then a clean failure.
-- A request budget per run; exceeding it stops the run.
+- One request at a time, at least 2 seconds apart per host. `--interval` can
+  raise the gap; it cannot go below 1 second.
+- The gap holds between runs too: the time of the last request to each host is
+  kept in the mirror, so a script calling `quarry` in a loop is still spaced.
+- A server's `Retry-After` is honoured, and failures back off: 4, 8, then 16
+  seconds, then a clean failure.
+- A request budget per run (`--budget`, 40 by default); exceeding it stops the run.
 - Nothing is fetched twice: a mirrored dataset is reused unless `--refresh`.
 - A pull counts first and refuses an area over `--max-holes`.
 - A User-Agent naming this tool and this repository.

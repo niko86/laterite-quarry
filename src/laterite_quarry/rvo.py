@@ -12,7 +12,7 @@ import json
 import shutil
 from importlib import resources
 
-from . import holes, store
+from . import holes, layout, store
 from .http import PoliteClient, UpstreamError
 
 
@@ -31,7 +31,7 @@ def entry(name: str) -> dict | None:
     return next((d for d in catalogue()["datasets"] if d["name"] == name), None)
 
 
-def pull(client: PoliteClient, item: dict) -> dict:
+def pull(client: PoliteClient, item: dict, files_as: str = "as-sent") -> dict:
     if item["format"] != "7z":
         raise ValueError(f"unsupported archive format: {item['format']}")
     try:
@@ -66,10 +66,18 @@ def pull(client: PoliteClient, item: dict) -> dict:
         shutil.rmtree(stage, ignore_errors=True)
         raise
     files = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file())
+    unmerged: dict[str, str] = {}
+    if files_as == "per-project":
+        # An RVO deliverable is one project, delivered as a file per borehole.
+        parts = [rel for rel in files if rel.lower().endswith(".ags")]
+        _merged, unmerged = layout.merge_groups(stage, {f"{item['name']}.ags": parts})
+        files = layout.files_in(stage)
     index = holes.build(stage, files)
     holes.write(stage, index)
     record = {
         "source": "rvo",
+        "layout": files_as,
+        "unmerged_projects": unmerged,
         "boreholes_unique": sum(r["duplicate_of"] is None for r in index["holes"]),
         "unindexed_files": sorted(index["unreadable"]),
         "name": item["name"],

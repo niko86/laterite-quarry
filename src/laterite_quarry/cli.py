@@ -18,9 +18,10 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, bgs, holes, rvo, store
+from . import __version__, bgs, holes, layout, rvo, store
 from .http import USER_AGENT, BudgetExceeded, PoliteClient, Refused, UpstreamError
 
+MIN_INTERVAL = 1.0  # seconds; the floor on --interval
 OK, FINDINGS, NOT_FOUND, BAD_DATA, BAD_ARGS, UPSTREAM = 0, 1, 3, 4, 5, 7
 
 
@@ -29,6 +30,19 @@ def _name(text: str) -> str:
         return store.check_name(text)
     except store.BadName as e:
         raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _interval(text: str) -> float:
+    try:
+        seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a number of seconds") from None
+    if not seconds >= MIN_INTERVAL:
+        raise argparse.ArgumentTypeError(
+            f"the gap between requests may not be under {MIN_INTERVAL:g} s: "
+            "neither site publishes a rate limit, so this tool keeps its own"
+        )
+    return seconds
 
 
 def _bbox(text: str) -> bgs.Bbox:
@@ -53,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
     net = argparse.ArgumentParser(add_help=False)
     net.add_argument(
         "--interval",
-        type=float,
+        type=_interval,
         default=2.0,
         help="seconds between requests to one host",
     )
@@ -94,6 +108,13 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument(
         "--refresh", action="store_true", help="fetch again even if mirrored"
     )
+    pl.add_argument(
+        "--files",
+        choices=layout.LAYOUTS,
+        default="as-sent",
+        help="as-sent: files exactly as BGS supplied them (default); per-project: "
+        "one merged AGS4 file per project; archives: the downloaded zips, unopened",
+    )
 
     r = sub.add_parser(
         "rvo", allow_abbrev=False, help="RVO offshore wind datasets (curated list)"
@@ -110,6 +131,13 @@ def _build_parser() -> argparse.ArgumentParser:
     rp.add_argument("name")
     rp.add_argument("--dry-run", action="store_true")
     rp.add_argument("--refresh", action="store_true")
+    rp.add_argument(
+        "--files",
+        choices=layout.LAYOUTS[:2],
+        default="as-sent",
+        help="as-sent: one file per borehole, as supplied (default); per-project: "
+        "one merged AGS4 file",
+    )
 
     sub.add_parser(
         "list", allow_abbrev=False, parents=[common], help="list mirrored datasets"
@@ -160,7 +188,11 @@ def _emit(args: argparse.Namespace, meta: dict, results: object, text: str) -> N
 
 
 def _client(args: argparse.Namespace) -> PoliteClient:
-    return PoliteClient(min_interval=args.interval, budget=args.budget)
+    return PoliteClient(
+        min_interval=args.interval,
+        budget=args.budget,
+        stamps=store.home() / ".last-requests.json",
+    )
 
 
 def _find(dataset: str) -> tuple[Path, dict] | None:
@@ -198,7 +230,7 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
                 args,
                 {**local, "synced_at": have["fetched_at"]},
                 have,
-                f"bgs/{args.name} already mirrored ({have['fetched_at']}); --refresh to fetch again",
+                f"bgs/{args.name} already mirrored ({have['fetched_at']}, files {have.get('layout', 'as-sent')}); --refresh to fetch again",
             )
             return OK
         client = client or _client(args)
@@ -208,10 +240,11 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             print(f"quarry: {e}", file=sys.stderr)
             return BAD_ARGS
         skipped = sum(n for _c, n in p.skipped)
-        summary = (
-            f"{p.total} boreholes in {len(p.cells)} download(s); "
-            f"{len(p.skipped)} cell(s) skipped holding {skipped} borehole(s)"
-        )
+        summary = f"{p.total} boreholes in {len(p.cells)} download(s)"
+        if p.skipped:  # said only when it happened; it is in the JSON either way
+            summary += (
+                f"; {len(p.skipped)} cell(s) skipped holding {skipped} borehole(s)"
+            )
         if args.dry_run:
             plan = {
                 "boreholes": p.total,
@@ -220,16 +253,29 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             }
             _emit(args, _live(client), plan, f"would fetch {summary}")
             return OK
-        record = bgs.pull(client, args.name, args.bbox, p)
+        record = bgs.pull(client, args.name, args.bbox, p, args.files)
         _emit(
             args,
             _live(client),
             record,
-            f"mirrored bgs/{args.name}: {summary}; "
-            f"{record['boreholes_unique']} unique hole(s), "
-            f"{record['duplicate_holes']} second cop(ies) marked, "
-            f"{record['duplicate_files_removed']} duplicate file(s) removed; "
-            f"{len(record['files'])} file(s) in {directory}",
+            f"mirrored bgs/{args.name}: {summary}\n"
+            + "".join(
+                f"  {line}\n"
+                for line in (
+                    f"{record['duplicate_holes']} second cop(ies) of a hole marked"
+                    if record["duplicate_holes"]
+                    else "",
+                    f"{record['duplicate_files_removed']} duplicate file(s) removed"
+                    if record["duplicate_files_removed"]
+                    else "",
+                    f"{len(record['unmerged_projects'])} project(s) could not be merged, kept as sent"
+                    if record["unmerged_projects"]
+                    else "",
+                )
+                if line
+            )
+            + f"  {record['boreholes_unique']} hole(s) in {len(record['files'])} file(s), "
+            f"{record['layout']}: {directory}",
         )
         return OK
 
@@ -254,7 +300,7 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
                 args,
                 {**local, "synced_at": have["fetched_at"]},
                 have,
-                f"rvo/{args.name} already mirrored ({have['fetched_at']}); --refresh to fetch again",
+                f"rvo/{args.name} already mirrored ({have['fetched_at']}, files {have.get('layout', 'as-sent')}); --refresh to fetch again",
             )
             return OK
         if args.dry_run:
@@ -267,7 +313,7 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             return OK
         client = client or _client(args)
         try:
-            record = rvo.pull(client, item)
+            record = rvo.pull(client, item, args.files)
         except rvo.MissingExtra as e:
             print(f"quarry: {e}", file=sys.stderr)
             return BAD_ARGS

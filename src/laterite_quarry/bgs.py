@@ -16,7 +16,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import holes, store
+from . import holes, layout, store
 from .http import PoliteClient, UpstreamError
 
 API = "https://agsapi.bgs.ac.uk/v7/ags_export_by_polygon/"
@@ -96,15 +96,23 @@ def _split(client: PoliteClient, b: Bbox, n: int, depth: int, out: Plan) -> None
         _split(client, q, count(client, q), depth + 1, out)
 
 
-def _unpack_cells(client: PoliteClient, p: Plan, stage: Path) -> tuple[list[str], int]:
+def _unpack_cells(
+    client: PoliteClient, p: Plan, stage: Path, keep_archives: bool
+) -> tuple[list[str], int]:
     files: list[str] = []
     refused = 0
     unpacked = 0
     for i, (cell, _n) in enumerate(p.cells):
+        body = client.get(_url(cell, False))
         try:
-            archive = zipfile.ZipFile(io.BytesIO(client.get(_url(cell, False))))
+            archive = zipfile.ZipFile(io.BytesIO(body))
         except zipfile.BadZipFile as e:
             raise UpstreamError("BGS answered with something that is not a zip") from e
+        if keep_archives:
+            stage.mkdir(parents=True, exist_ok=True)
+            (stage / f"cell{i:03d}.zip").write_bytes(body)
+            files.append(f"cell{i:03d}.zip")
+            continue
         seen: set[str] = set()
         for info in archive.infolist():
             if info.is_dir():
@@ -125,7 +133,9 @@ def _unpack_cells(client: PoliteClient, p: Plan, stage: Path) -> tuple[list[str]
     return files, refused
 
 
-def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
+def pull(
+    client: PoliteClient, name: str, b: Bbox, p: Plan, files_as: str = "as-sent"
+) -> dict:
     """Download every planned cell into the mirror and write its record.
 
     One project can span several cells, and each cell's export of it holds only
@@ -135,10 +145,20 @@ def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
     directory = store.dataset_dir("bgs", name)
     stage = store.staging(directory)
     try:
-        files, refused = _unpack_cells(client, p, stage)
+        files, refused = _unpack_cells(client, p, stage, files_as == "archives")
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
+    unmerged: dict[str, str] = {}
+    if files_as == "per-project":
+        # BGS names each project's file after the project, so the same name in
+        # two cells is the same project in two pieces.
+        groups: dict[str, list[str]] = {}
+        for rel in files:
+            if rel.lower().endswith(".ags"):
+                groups.setdefault(Path(rel).name, []).append(rel)
+        _merged, unmerged = layout.merge_groups(stage, groups)
+        files = layout.files_in(stage)
     index = holes.build(stage, files)
     before = len(files)
     files = holes.drop_duplicate_files(stage, index, files)
@@ -148,6 +168,8 @@ def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
     record = {
         "source": "bgs",
         "name": name,
+        "layout": files_as,
+        "unmerged_projects": unmerged,
         "bbox": list(b),
         "boreholes": p.total,
         # Counted from the files by BGS_LOCA_ID. A hole on a shared cell edge can
