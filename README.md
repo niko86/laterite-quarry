@@ -42,6 +42,15 @@ off if you only want BGS data. With pip: `pip install "laterite-quarry[rvo]"`.
 
 ## Use
 
+Run any command once, with nothing installed, by putting
+`uvx --from "laterite-quarry[rvo]"` in front of it:
+
+```bash
+uvx --from "laterite-quarry[rvo]" quarry bgs count --bbox -0.133,51.514,-0.127,51.518
+```
+
+The rest are written as you would type them after `uv tool install`:
+
 ```bash
 quarry bgs count --bbox -0.133,51.514,-0.127,51.518
 quarry bgs pull tcr --bbox -0.133,51.514,-0.127,51.518 --dry-run
