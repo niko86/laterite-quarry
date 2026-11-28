@@ -7,31 +7,31 @@ their licence with them, and stays out of the way of the sites it reads.
 data. Quarry digs up the real thing. Both feed
 [laterite](https://github.com/niko86/laterite), which reads and validates it.
 
-**Status: early scaffold.** Not published to PyPI yet, so install from GitHub.
+**Status: early release.** Commands may still change between 0.x versions.
 
 ## Install with uv
 
 Run it once, with nothing installed:
 
 ```bash
-uvx --from "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry" quarry rvo list
+uvx --from "laterite-quarry[rvo]" quarry rvo list
 ```
 
 Install the `quarry` command for good:
 
 ```bash
-uv tool install "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry"
+uv tool install "laterite-quarry[rvo]"
 quarry doctor
 ```
 
 Or add it to a uv project, to use the mirror from Python:
 
 ```bash
-uv add "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry"
+uv add "laterite-quarry[rvo]"
 ```
 
 The `[rvo]` extra adds `.7z` support, which the RVO archives need. Leave it
-off if you only want BGS data.
+off if you only want BGS data. With pip: `pip install "laterite-quarry[rvo]"`.
 
 ## Sources
 
@@ -72,7 +72,7 @@ for path in sorted(folder.glob("*.AGS")):
 Save that as `holes.py` and run it without setting anything up:
 
 ```bash
-uv run --with "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry" holes.py
+uv run --with "laterite-quarry[rvo]" holes.py
 ```
 
 ## Being a good citizen
@@ -117,3 +117,7 @@ uv run ruff check . && uv run ruff format --check . && uv run ty check && uv run
 ```
 
 The tests never touch the network.
+
+To release: bump `version` in `pyproject.toml`, date the changelog entry,
+merge to `main`, then run the **Release** workflow from the Actions tab. It
+publishes to PyPI and then tags the commit.
