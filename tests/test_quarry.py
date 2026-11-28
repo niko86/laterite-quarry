@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 from laterite_quarry import bgs, cli, rvo, store
-from laterite_quarry.http import BudgetExceeded, PoliteClient, UpstreamError
+from laterite_quarry.http import BudgetExceeded, PoliteClient, Refused, UpstreamError
 
 
 class FakeBGS:
@@ -52,31 +52,31 @@ def quarry_home(tmp_path, monkeypatch):
 
 def test_requests_to_one_host_are_spaced():
     c, sleeps = client(lambda u, t: (200, b"x", {}), min_interval=2.0)
-    c.get("https://a.example/1")
-    c.get("https://a.example/2")
+    c.get("https://agsapi.bgs.ac.uk/1")
+    c.get("https://agsapi.bgs.ac.uk/2")
     assert sleeps == [2.0]
 
 
 def test_retries_are_bounded_then_fail():
     c, _ = client(lambda u, t: (503, b"", {}), max_retries=2)
     with pytest.raises(UpstreamError):
-        c.get("https://a.example/")
+        c.get("https://agsapi.bgs.ac.uk/")
     assert c.requests_made == 3
 
 
 def test_client_refusal_is_not_retried():
     c, _ = client(lambda u, t: (404, b"", {}))
     with pytest.raises(UpstreamError):
-        c.get("https://a.example/")
+        c.get("https://agsapi.bgs.ac.uk/")
     assert c.requests_made == 1
 
 
 def test_budget_stops_the_run():
     c, _ = client(lambda u, t: (200, b"x", {}), budget=2)
-    c.get("https://a.example/1")
-    c.get("https://a.example/2")
+    c.get("https://agsapi.bgs.ac.uk/1")
+    c.get("https://agsapi.bgs.ac.uk/2")
     with pytest.raises(BudgetExceeded):
-        c.get("https://a.example/3")
+        c.get("https://agsapi.bgs.ac.uk/3")
 
 
 def test_plan_splits_until_every_cell_fits():
@@ -146,3 +146,49 @@ def test_bbox_west_of_greenwich_parses(capsys):
     c, _ = client(FakeBGS([(-0.5, 51.5)]))
     assert cli.main(["bgs", "count", "--bbox", "-1,51,0,52"], client=c) == cli.OK
     assert "1 boreholes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://agsapi.bgs.ac.uk/x", "https://example.com/x", "file:///etc/passwd"],
+)
+def test_only_https_to_known_hosts(url):
+    c, _ = client(lambda u, t: (200, b"x", {}))
+    with pytest.raises(Refused):
+        c.get(url)
+    assert c.requests_made == 0
+
+
+def test_failed_refresh_keeps_the_previous_mirror(quarry_home):
+    c, _ = client(FakeBGS([(0.2, 0.2)]))
+    assert cli.main(["bgs", "pull", "site", "--bbox", "0,0,1,1"], client=c) == cli.OK
+    kept = (quarry_home / "bgs" / "site" / "cell000" / "proj.ags").read_text()
+
+    def flaky(url, timeout):
+        if "count_only" in url:
+            return 200, json.dumps({"count": 1}).encode(), {}
+        return 404, b"", {}
+
+    c2, _ = client(flaky)
+    argv = ["bgs", "pull", "site", "--bbox", "0,0,1,1", "--refresh"]
+    assert cli.main(argv, client=c2) == cli.UPSTREAM
+    assert (quarry_home / "bgs" / "site" / "cell000" / "proj.ags").read_text() == kept
+
+
+def test_rvo_pull_unpacks_a_7z_and_records_its_licence(capsys, tmp_path):
+    py7zr = pytest.importorskip("py7zr")
+    src = tmp_path / "BH01.AGS"
+    src.write_text('"GROUP","PROJ"')
+    buf = io.BytesIO()
+    with py7zr.SevenZipFile(buf, "w") as z:
+        z.write(src, "BH01.AGS")
+    c, _ = client(lambda u, t: (200, buf.getvalue(), {}))
+    assert cli.main(["rvo", "pull", "hkz-wfs3-bh", "--agent"], client=c) == cli.OK
+    out = json.loads(capsys.readouterr().out)["results"]
+    assert out["files"] == ["BH01.AGS"]
+    assert "CC0" in out["licence"]
+    assert c.requests_made == 1
+
+
+def test_unknown_rvo_dataset_is_not_found():
+    assert cli.main(["rvo", "pull", "nope"]) == cli.NOT_FOUND

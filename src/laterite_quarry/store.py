@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -27,6 +28,35 @@ def dataset_dir(source: str, name: str) -> Path:
 
 def now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+#: Most an archive may expand to. Archives come from the network, and a small
+#: one can be built to unpack into far more than the disk holds.
+MAX_UNPACKED_BYTES = 2 * 1024 * 1024 * 1024
+
+
+class UnsafeArchive(Exception):
+    pass
+
+
+def staging(directory: Path) -> Path:
+    """An empty sibling directory to build a dataset in before it replaces ``directory``."""
+    stage = directory.with_name(directory.name + ".partial")
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    return stage
+
+
+def commit(stage: Path, directory: Path) -> None:
+    """Replace ``directory`` with the finished ``stage``.
+
+    A pull that fails part-way leaves the previous mirror untouched, and a
+    refresh cannot leave files behind from the pull it replaces.
+    """
+    if directory.exists():
+        shutil.rmtree(directory)
+    stage.replace(directory)
 
 
 def write_record(directory: Path, record: dict) -> None:

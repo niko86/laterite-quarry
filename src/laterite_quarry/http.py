@@ -19,12 +19,23 @@ from . import REPO_URL, __version__
 
 USER_AGENT = f"laterite-quarry/{__version__} (+{REPO_URL})"
 
+#: The only hosts this tool may contact. A URL anywhere else is a bug or a
+#: tampered catalogue, and is refused before any connection is made.
+ALLOWED_HOSTS = frozenset({"agsapi.bgs.ac.uk", "offshorewind.rvo.nl"})
+#: Largest response accepted. The archives fetched so far are far smaller; a
+#: body past this is cut off and treated as an upstream fault, not saved.
+MAX_BYTES = 256 * 1024 * 1024
+
 #: Statuses worth retrying: the server is busy, not refusing.
 _RETRYABLE = frozenset({429, 500, 502, 503, 504})
 
 
 class UpstreamError(Exception):
     """The remote site failed or refused; never raised for our own misuse."""
+
+
+class Refused(Exception):
+    """This tool declined to make the request at all."""
 
 
 class BudgetExceeded(Exception):
@@ -35,7 +46,10 @@ def _urlopen(url: str, timeout: float) -> tuple[int, bytes, dict[str, str]]:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read(), dict(resp.headers.items())
+            body = resp.read(MAX_BYTES + 1)
+            if len(body) > MAX_BYTES:
+                raise OSError(f"response larger than {MAX_BYTES} bytes")
+            return resp.status, body, dict(resp.headers.items())
     except urllib.error.HTTPError as e:
         return e.code, e.read(), dict(e.headers.items())
 
@@ -53,7 +67,10 @@ class PoliteClient:
     _last: dict[str, float] = field(default_factory=dict)
 
     def get(self, url: str) -> bytes:
-        host = urllib.parse.urlsplit(url).netloc
+        parts = urllib.parse.urlsplit(url)
+        host = parts.netloc
+        if parts.scheme != "https" or host not in ALLOWED_HOSTS:
+            raise Refused(f"refusing {url!r}: only https to {sorted(ALLOWED_HOSTS)}")
         last_error = "no attempt made"
         for attempt in range(self.max_retries + 1):
             if self.requests_made >= self.budget:

@@ -18,7 +18,7 @@ quarry = "laterite_quarry.cli:main"
 Repository = "https://github.com/niko86/laterite-quarry"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "ty>=0.0.71", "py7zr>=0.22"]
 
 [build-system]
 requires = ["hatchling"]
@@ -29,3 +29,28 @@ packages = ["src/laterite_quarry"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "I", "B", "UP", "PIE", "SIM", "C4", "RET", "RSE", "PTH", "RUF",
+    "PT", "PERF", "S", "ANN",
+]
+ignore = [
+    "E501",  # line length is the formatter's job
+    "PT018",  # splitting composite assertions is style churn
+    "S310",  # urlopen: PoliteClient refuses any URL that is not https to an allowed host
+]
+
+[tool.ruff.lint.per-file-ignores]
+# A test's signature is not an API, and assert is how a test checks.
+"tests/*" = ["ANN", "S101"]
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.environment]
+python-version = "3.12"

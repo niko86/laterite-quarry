@@ -42,19 +42,17 @@ def pull(client: PoliteClient, item: dict) -> dict:
     cat = catalogue()
     directory = store.dataset_dir("rvo", item["name"])
     body = client.get(item["url"])
-    files: list[str] = []
-    refused = 0
     with py7zr.SevenZipFile(io.BytesIO(body)) as archive:
-        names = archive.getnames()
-        wanted = [n for n in names if store.safe_member(n) is not None]
-        refused = len(names) - len(wanted)
-        directory.mkdir(parents=True, exist_ok=True)
-        archive.extract(path=directory, targets=wanted)
-    files = sorted(
-        str(p.relative_to(directory))
-        for p in directory.rglob("*")
-        if p.is_file() and p.name != "dataset.json"
-    )
+        members = [m for m in archive.list() if not m.is_directory]
+        wanted = [
+            m.filename for m in members if store.safe_member(m.filename) is not None
+        ]
+        refused = len(members) - len(wanted)
+        if sum(m.uncompressed for m in members) > store.MAX_UNPACKED_BYTES:
+            raise store.UnsafeArchive(f"{item['name']} expands past the unpack limit")
+        stage = store.staging(directory)
+        archive.extract(path=stage, targets=wanted)
+    files = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file())
     record = {
         "source": "rvo",
         "name": item["name"],
@@ -68,5 +66,6 @@ def pull(client: PoliteClient, item: dict) -> dict:
         "attribution": f"Source: Netherlands Enterprise Agency (RVO), data by {item['contractor']}",
         "origin": item["listed_on"],
     }
-    store.write_record(directory, record)
+    store.write_record(stage, record)
+    store.commit(stage, directory)
     return record

@@ -1,0 +1,13 @@
+# Changelog
+
+Notable changes to laterite-quarry. Not yet released.
+
+## Unreleased
+
+- `quarry bgs count` / `bgs pull`: BGS AGS exports by bounding box, planned into
+  cells when an area holds more than the export limit.
+- `quarry rvo list` / `rvo pull`: a curated catalogue of RVO AGS deliverables.
+- `quarry list`, `check`, `cite`, `doctor`.
+- Requests are refused unless they are https to a known host; responses and
+  unpacked archives are size-capped; a pull is staged and only replaces the
+  mirror once it has finished.

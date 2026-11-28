@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, bgs, rvo, store
-from .http import USER_AGENT, BudgetExceeded, PoliteClient, UpstreamError
+from .http import USER_AGENT, BudgetExceeded, PoliteClient, Refused, UpstreamError
 
 OK, FINDINGS, NOT_FOUND, BAD_ARGS, UPSTREAM = 0, 1, 3, 5, 7
 
@@ -103,7 +103,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _emit(args: argparse.Namespace, meta: dict, results, text: str) -> None:
+def _emit(args: argparse.Namespace, meta: dict, results: object, text: str) -> None:
     if args.select and isinstance(results, list):
         keep = args.select.split(",")
         results = [{k: row[k] for k in keep if k in row} for row in results]
@@ -128,18 +128,21 @@ def _find(dataset: str) -> tuple[Path, dict] | None:
     return (directory, record) if record else None
 
 
-def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
-    live = lambda c: {
+def _live(client: PoliteClient) -> dict:
+    return {
         "source": "live",
         "fetched_at": store.now(),
-        "requests": c.requests_made,
+        "requests": client.requests_made,
     }
+
+
+def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
     local = {"source": "local"}
 
     if args.verb == "bgs" and args.action == "count":
         client = client or _client(args)
         n = bgs.count(client, args.bbox)
-        _emit(args, live(client), {"boreholes": n}, f"{n} boreholes")
+        _emit(args, _live(client), {"boreholes": n}, f"{n} boreholes")
         return OK
 
     if args.verb == "bgs" and args.action == "pull":
@@ -170,12 +173,12 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
                 "downloads": len(p.cells),
                 "skipped_boreholes": skipped,
             }
-            _emit(args, live(client), plan, f"would fetch {summary}")
+            _emit(args, _live(client), plan, f"would fetch {summary}")
             return OK
         record = bgs.pull(client, args.name, args.bbox, p)
         _emit(
             args,
-            live(client),
+            _live(client),
             record,
             f"mirrored bgs/{args.name}: {summary}; {len(record['files'])} file(s) in {directory}",
         )
@@ -221,7 +224,7 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             return BAD_ARGS
         _emit(
             args,
-            live(client),
+            _live(client),
             record,
             f"mirrored rvo/{args.name}: {len(record['files'])} file(s)",
         )
@@ -306,7 +309,7 @@ def main(argv: list[str] | None = None, client: PoliteClient | None = None) -> i
     args = _build_parser().parse_args(argv)
     try:
         return _run(args, client)
-    except (UpstreamError, BudgetExceeded) as e:
+    except (UpstreamError, BudgetExceeded, Refused, store.UnsafeArchive) as e:
         print(f"quarry: {e}", file=sys.stderr)
         return UPSTREAM
 

@@ -102,21 +102,26 @@ def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
     own directories rather than overwriting one another.
     """
     directory = store.dataset_dir("bgs", name)
+    stage = store.staging(directory)
     files: list[str] = []
     refused = 0
+    unpacked = 0
     for i, (cell, _n) in enumerate(p.cells):
         archive = zipfile.ZipFile(io.BytesIO(client.get(_url(cell, False))))
         for info in archive.infolist():
-            member = store.safe_member(info.filename)
             if info.is_dir():
                 continue
+            member = store.safe_member(info.filename)
             if member is None:
                 refused += 1
                 continue
-            target = directory / f"cell{i:03d}" / member
+            unpacked += info.file_size
+            if unpacked > store.MAX_UNPACKED_BYTES:
+                raise store.UnsafeArchive("BGS export expands past the unpack limit")
+            target = stage / f"cell{i:03d}" / member
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(info))
-            files.append(str(target.relative_to(directory)))
+            files.append(str(target.relative_to(stage)))
     fetched = store.now()
     record = {
         "source": "bgs",
@@ -134,5 +139,6 @@ def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
         "attribution": attribution(int(fetched[:4])),
         "origin": "https://agsapi.bgs.ac.uk/",
     }
-    store.write_record(directory, record)
+    store.write_record(stage, record)
+    store.commit(stage, directory)
     return record
