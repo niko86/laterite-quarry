@@ -7,11 +7,31 @@ their licence with them, and stays out of the way of the sites it reads.
 data. Quarry digs up the real thing. Both feed
 [laterite](https://github.com/niko86/laterite), which reads and validates it.
 
-**Status: early scaffold.** Not published to PyPI. Install from source:
+**Status: early scaffold.** Not published to PyPI yet, so install from GitHub.
+
+## Install with uv
+
+Run it once, with nothing installed:
+
+```bash
+uvx --from "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry" quarry rvo list
+```
+
+Install the `quarry` command for good:
 
 ```bash
 uv tool install "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry"
+quarry doctor
 ```
+
+Or add it to a uv project, to use the mirror from Python:
+
+```bash
+uv add "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry"
+```
+
+The `[rvo]` extra adds `.7z` support, which the RVO archives need. Leave it
+off if you only want BGS data.
 
 ## Sources
 
@@ -36,6 +56,24 @@ quarry cite bgs/tcr                # licence and attribution line
 `--bbox` is `west,south,east,north` in decimal degrees. Add `--json` for a
 provenance envelope (`meta.source` is `live` or `local`), or `--agent` for the
 same in compact form.
+
+## From Python
+
+```python
+import laterite
+from laterite_quarry import cli, store
+
+cli.main(["rvo", "pull", "hkz-wfs3-bh"])  # one download, then cached
+folder = store.dataset_dir("rvo", "hkz-wfs3-bh")
+for path in sorted(folder.glob("*.AGS")):
+    print(path.name, laterite.read(path).groups)
+```
+
+Save that as `holes.py` and run it without setting anything up:
+
+```bash
+uv run --with "laterite-quarry[rvo] @ git+https://github.com/niko86/laterite-quarry" holes.py
+```
 
 ## Being a good citizen
 
