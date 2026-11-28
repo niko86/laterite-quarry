@@ -342,3 +342,124 @@ def test_a_duplicate_archive_member_is_kept_once(capsys):
 def test_safe_member_refuses_a_windows_drive():
     assert store.safe_member("C:\\x.ags") is None
     assert store.safe_member("C:/x.ags") is None
+
+
+def ags_text(project, holes):
+    """A small AGS4 file as BGS exports one: PROJ, then LOCA with BGS_LOCA_ID."""
+
+    def group(code, headings, rows):
+        quote = lambda cells: ",".join(f'"{c}"' for c in cells)  # noqa: E731
+        lines = [quote(["GROUP", code]), quote(["HEADING", *headings])]
+        lines += [
+            quote(["UNIT"] + [""] * len(headings)),
+            quote(["TYPE"] + ["X"] * len(headings)),
+        ]
+        lines += [quote(["DATA", *row]) for row in rows]
+        return "\r\n".join(lines) + "\r\n"
+
+    return "\r\n".join(
+        [
+            group(
+                "PROJ",
+                ["PROJ_ID", "PROJ_NAME", "BGS_PROJ_ID"],
+                [["P", project, project]],
+            ),
+            group(
+                "LOCA",
+                ["LOCA_ID", "LOCA_TYPE", "LOCA_FDEP", "BGS_LOCA_ID"],
+                [[name, "CP", "12.50", bgs_id] for name, bgs_id in holes],
+            ),
+            group(
+                "GEOL", ["LOCA_ID", "GEOL_TOP", "GEOL_BASE"], [[holes[0][0], "0", "3"]]
+            ),
+        ]
+    )
+
+
+class EdgeBGS:
+    """Sixty holes in a line, one of them on a cell edge and returned by both cells."""
+
+    def __init__(self, inclusive_edges=True):
+        self.points = [
+            (0.005 + i * 0.0165, 0.25, f"BH{i}", f"9{i:03d}") for i in range(60)
+        ]
+        self.points[30] = (0.5, 0.25, "BH30", "9030")  # exactly on the x = 0.5 edge
+        self.inclusive = inclusive_edges
+
+    def __call__(self, url, timeout):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        coords = q["polygon"][0].removeprefix("POLYGON((").removesuffix("))").split(",")
+        xs = [float(c.split()[0]) for c in coords]
+        ys = [float(c.split()[1]) for c in coords]
+        upper = (lambda v, hi: v <= hi) if self.inclusive else (lambda v, hi: v < hi)
+        inside = [
+            p
+            for p in self.points
+            if min(xs) <= p[0] and upper(p[0], max(xs)) and min(ys) <= p[1] < max(ys)
+        ]
+        if "count_only" in q:
+            return 200, json.dumps({"count": len(inside)}).encode(), {}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            if inside:
+                z.writestr(
+                    "proj1.ags", ags_text("proj1", [(p[2], p[3]) for p in inside])
+                )
+        return 200, buf.getvalue(), {}
+
+
+def test_a_hole_on_a_cell_edge_is_indexed_once(capsys):
+    c, _ = client(EdgeBGS(), budget=100)
+    assert (
+        cli.main(["bgs", "pull", "line", "--bbox", "0,0,1,1", "--agent"], client=c)
+        == cli.OK
+    )
+    record = json.loads(capsys.readouterr().out)["results"]
+    assert record["boreholes_unique"] == 60
+    assert record["duplicate_holes"] == 1
+    assert cli.main(["holes", "bgs/line", "--agent"]) == cli.OK
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["results"]) == 60 and out["meta"]["hidden_copies"] == 1
+    assert len({r["id"] for r in out["results"]}) == 60
+    assert (
+        out["results"][0]["groups"] == ["GEOL"] and out["results"][0]["fdep"] == "12.50"
+    )
+    assert cli.main(["holes", "bgs/line", "--all", "--agent"]) == cli.OK
+    assert len(json.loads(capsys.readouterr().out)["results"]) == 61
+
+
+def test_a_file_holding_only_second_copies_is_removed(capsys, quarry_home):
+    class Twice(EdgeBGS):
+        def __init__(self):
+            super().__init__()
+            # A second project file in the right-hand cells repeating one left-hand hole.
+            self.extra = ags_text("proj2", [("BH0", "9000")])
+
+        def __call__(self, url, timeout):
+            status, body, headers = super().__call__(url, timeout)
+            if "count_only" in url or not body:
+                return status, body, headers
+            buf = io.BytesIO(body)
+            with zipfile.ZipFile(buf, "a") as z:
+                if "proj1.ags" in z.namelist():
+                    z.writestr("copy.ags", self.extra)
+            return status, buf.getvalue(), headers
+
+    c, _ = client(Twice(), budget=100)
+    assert (
+        cli.main(["bgs", "pull", "line", "--bbox", "0,0,1,1", "--agent"], client=c)
+        == cli.OK
+    )
+    record = json.loads(capsys.readouterr().out)["results"]
+    assert record["duplicate_files_removed"] >= 1
+    # Every copy.ags repeats a hole proj1 already supplied, so none is kept.
+    assert not [f for f in record["files"] if f.endswith("copy.ags")]
+    assert not list((quarry_home / "bgs" / "line").rglob("copy.ags"))
+    assert record["boreholes_unique"] == 60
+
+
+def test_holes_needs_an_index(capsys, quarry_home):
+    c, _ = client(FakeBGS([(0.2, 0.2)]))
+    cli.main(["bgs", "pull", "site", "--bbox", "0,0,1,1"], client=c)
+    (quarry_home / "bgs" / "site" / "holes.json").unlink()
+    assert cli.main(["holes", "bgs/site"]) == cli.NOT_FOUND

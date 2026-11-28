@@ -15,3 +15,5 @@ First release.
   mirror once it has finished.
 - Dataset names are restricted to one plain path component, so a pull can
   only ever replace its own folder in the mirror.
+- `quarry holes`: an index of every borehole in a dataset, de-duplicated on
+  BGS's own identifier, so a hole on a shared cell edge is counted once.

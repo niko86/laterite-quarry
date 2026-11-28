@@ -18,7 +18,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, bgs, rvo, store
+from . import __version__, bgs, holes, rvo, store
 from .http import USER_AGENT, BudgetExceeded, PoliteClient, Refused, UpstreamError
 
 OK, FINDINGS, NOT_FOUND, BAD_DATA, BAD_ARGS, UPSTREAM = 0, 1, 3, 4, 5, 7
@@ -113,6 +113,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "list", allow_abbrev=False, parents=[common], help="list mirrored datasets"
+    )
+    ho = sub.add_parser(
+        "holes", allow_abbrev=False, parents=[common], help="list a dataset's boreholes"
+    )
+    ho.add_argument("dataset", help="source/name, e.g. bgs/euston")
+    ho.add_argument(
+        "--all", action="store_true", help="include second copies of a hole"
     )
     ci = sub.add_parser(
         "cite",
@@ -218,7 +225,11 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             args,
             _live(client),
             record,
-            f"mirrored bgs/{args.name}: {summary}; {len(record['files'])} file(s) in {directory}",
+            f"mirrored bgs/{args.name}: {summary}; "
+            f"{record['boreholes_unique']} unique hole(s), "
+            f"{record['duplicate_holes']} second cop(ies) marked, "
+            f"{record['duplicate_files_removed']} duplicate file(s) removed; "
+            f"{len(record['files'])} file(s) in {directory}",
         )
         return OK
 
@@ -303,6 +314,36 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
         )
         return NOT_FOUND
     directory, record = found
+
+    if args.verb == "holes":
+        index = holes.read(directory)
+        if index is None:
+            print(
+                f"quarry: {args.dataset} has no hole index; pull it again with --refresh",
+                file=sys.stderr,
+            )
+            return NOT_FOUND
+        rows = [r for r in index["holes"] if args.all or r["duplicate_of"] is None]
+        hidden = len(index["holes"]) - len(rows)
+        lines = [f"{'HOLE':<12} {'TYPE':<6} {'DEPTH':>7}  {'GROUPS':<26} PROJECT"]
+        for r in rows:
+            depth = "" if r["fdep"] is None else f"{float(r['fdep']):.2f}"
+            mark = " (copy)" if r["duplicate_of"] else ""
+            lines.append(
+                f"{str(r['hole'] or '-')[:12]:<12} {str(r['type'] or '-')[:6]:<6} {depth:>7}  "
+                f"{' '.join(r['groups'])[:26]:<26} {str(r['project'] or '-')[:60]}{mark}"
+            )
+        lines.append(
+            f"{len(rows)} hole(s); {hidden} second cop(ies) hidden; "
+            f"{len(index['unreadable'])} file(s) could not be indexed"
+        )
+        meta = {
+            **local,
+            "hidden_copies": hidden,
+            "unindexed_files": len(index["unreadable"]),
+        }
+        _emit(args, meta, rows, "\n".join(lines))
+        return OK
 
     if args.verb == "cite":
         cite = {

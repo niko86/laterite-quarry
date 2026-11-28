@@ -49,6 +49,7 @@ quarry bgs pull tcr --bbox -0.133,51.514,-0.127,51.518
 quarry rvo list
 quarry rvo pull hkz-wfs3-bh        # needs the [rvo] extra for .7z
 quarry list
+quarry holes bgs/tcr               # one row per borehole: ID, type, depth, groups, project
 quarry check bgs/tcr               # validate with laterite
 quarry cite bgs/tcr                # licence and attribution line
 ```
@@ -115,10 +116,12 @@ refused.
 ## Known limits
 
 - A dataset name is 1-64 characters of `a-z`, `0-9`, `-` and `_`.
-- A BGS area over the export limit is fetched as several cells. If the service
-  counts a borehole lying exactly on a shared cell edge in both cells, that
-  borehole is mirrored twice; the record's `boreholes_in_cells` then exceeds
-  `boreholes`.
+- A BGS area over the export limit is fetched as several cells, so one project
+  can arrive as a file per cell. `quarry holes` is the joined-up view: it lists
+  each borehole once, by BGS's own identifier (`BGS_LOCA_ID`). A borehole that
+  comes back in two cells is marked as a second copy, and a file holding
+  nothing but second copies is removed. Files are otherwise kept exactly as
+  BGS sent them.
 
 ## Developing
 

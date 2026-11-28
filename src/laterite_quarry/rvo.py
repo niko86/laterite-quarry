@@ -12,7 +12,7 @@ import json
 import shutil
 from importlib import resources
 
-from . import store
+from . import holes, store
 from .http import PoliteClient, UpstreamError
 
 
@@ -66,8 +66,12 @@ def pull(client: PoliteClient, item: dict) -> dict:
         shutil.rmtree(stage, ignore_errors=True)
         raise
     files = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file())
+    index = holes.build(stage, files)
+    holes.write(stage, index)
     record = {
         "source": "rvo",
+        "boreholes_unique": sum(r["duplicate_of"] is None for r in index["holes"]),
+        "unindexed_files": sorted(index["unreadable"]),
         "name": item["name"],
         "title": item["title"],
         "files": files,

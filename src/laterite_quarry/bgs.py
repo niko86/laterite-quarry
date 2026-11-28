@@ -16,7 +16,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import store
+from . import holes, store
 from .http import PoliteClient, UpstreamError
 
 API = "https://agsapi.bgs.ac.uk/v7/ags_export_by_polygon/"
@@ -139,15 +139,23 @@ def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
+    index = holes.build(stage, files)
+    before = len(files)
+    files = holes.drop_duplicate_files(stage, index, files)
+    holes.write(stage, index)
+    unique = sum(row["duplicate_of"] is None for row in index["holes"])
     fetched = store.now()
     record = {
         "source": "bgs",
         "name": name,
         "bbox": list(b),
         "boreholes": p.total,
-        # If the service counts a borehole on a shared cell edge in both cells,
-        # this exceeds `boreholes` and those holes are mirrored twice.
-        "boreholes_in_cells": sum(n for _c, n in p.cells),
+        # Counted from the files by BGS_LOCA_ID. A hole on a shared cell edge can
+        # arrive in both cells; the second copy is marked, never counted.
+        "boreholes_unique": unique,
+        "duplicate_holes": len(index["holes"]) - unique,
+        "duplicate_files_removed": before - len(files),
+        "unindexed_files": sorted(index["unreadable"]),
         "cells": len(p.cells),
         "skipped_cells": [{"bbox": list(c), "boreholes": n} for c, n in p.skipped],
         "refused_archive_members": refused,
