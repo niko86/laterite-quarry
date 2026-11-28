@@ -1,6 +1,6 @@
 [project]
 name = "laterite-quarry"
-version = "0.1.0"
+version = "0.1.1"
 description = "A polite CLI for pulling public AGS4 geotechnical datasets (BGS, RVO) into a local, citable mirror."
 readme = "README.md"
 requires-python = ">=3.12"

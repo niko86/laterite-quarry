@@ -2,6 +2,11 @@
 
 Notable changes to laterite-quarry.
 
+## 0.1.1 - 2026-11-28
+
+No change to the code. The README's "Use" section now shows a command run
+once with `uvx`, before the forms that assume an installed `quarry`.
+
 ## 0.1.0 - 2026-11-28
 
 First release.
