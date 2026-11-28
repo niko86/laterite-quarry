@@ -13,3 +13,5 @@ First release.
 - Requests are refused unless they are https to a known host; responses and
   unpacked archives are size-capped; a pull is staged and only replaces the
   mirror once it has finished.
+- Dataset names are restricted to one plain path component, so a pull can
+  only ever replace its own folder in the mirror.

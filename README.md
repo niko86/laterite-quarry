@@ -85,7 +85,8 @@ These are enforced in code, in one place (`http.py`), not left to the caller.
 - Nothing is fetched twice: a mirrored dataset is reused unless `--refresh`.
 - A pull counts first and refuses an area over `--max-holes`.
 - A User-Agent naming this tool and this repository.
-- Only https requests to the two known hosts are made; anything else is refused.
+- Only https requests to the two known hosts are made; anything else is
+  refused, including a redirect that leads elsewhere.
 - Responses and unpacked archives are size-capped, and a pull replaces the
   mirror only once it has finished.
 - RVO's `robots.txt` disallows `/search`, so the tool never searches or crawls
@@ -105,9 +106,19 @@ distributed in this repository.
 
 ## Exit codes
 
-`0` ok · `1` findings (`check`) · `2` usage error · `3` not found · `5` pull
-refused by its size cap, or a missing optional dependency · `7` upstream
-failure, request budget spent, or a request or archive this tool refused.
+`0` ok · `1` findings (`check`) · `2` usage error · `3` not found, or a file
+could not be read or written · `4` `check` met a file it could not read as
+AGS4 · `5` pull refused by its size cap, or a missing optional dependency ·
+`7` upstream failure, request budget spent, or a request or archive this tool
+refused.
+
+## Known limits
+
+- A dataset name is 1-64 characters of `a-z`, `0-9`, `-` and `_`.
+- A BGS area over the export limit is fetched as several cells. If the service
+  counts a borehole lying exactly on a shared cell edge in both cells, that
+  borehole is mirrored twice; the record's `boreholes_in_cells` then exceeds
+  `boreholes`.
 
 ## Developing
 

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 from importlib import resources
 
 from . import store
-from .http import PoliteClient
+from .http import PoliteClient, UpstreamError
 
 
 class MissingExtra(Exception):
@@ -42,16 +43,28 @@ def pull(client: PoliteClient, item: dict) -> dict:
     cat = catalogue()
     directory = store.dataset_dir("rvo", item["name"])
     body = client.get(item["url"])
-    with py7zr.SevenZipFile(io.BytesIO(body)) as archive:
-        members = [m for m in archive.list() if not m.is_directory]
-        wanted = [
-            m.filename for m in members if store.safe_member(m.filename) is not None
-        ]
-        refused = len(members) - len(wanted)
-        if sum(m.uncompressed for m in members) > store.MAX_UNPACKED_BYTES:
-            raise store.UnsafeArchive(f"{item['name']} expands past the unpack limit")
-        stage = store.staging(directory)
-        archive.extract(path=stage, targets=wanted)
+    stage = store.staging(directory)
+    try:
+        with py7zr.SevenZipFile(io.BytesIO(body)) as archive:
+            members = [m for m in archive.list() if not m.is_directory]
+            wanted = [
+                m.filename for m in members if store.safe_member(m.filename) is not None
+            ]
+            refused = len(members) - len(wanted)
+            if sum(m.uncompressed for m in members) > store.MAX_UNPACKED_BYTES:
+                raise store.UnsafeArchive(
+                    f"{item['name']} expands past the unpack limit"
+                )
+            if wanted:
+                archive.extract(path=stage, targets=wanted)
+    except py7zr.exceptions.ArchiveError as e:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise UpstreamError(
+            f"{item['name']}: RVO sent a file that is not a 7z archive"
+        ) from e
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
     files = sorted(str(p.relative_to(stage)) for p in stage.rglob("*") if p.is_file())
     record = {
         "source": "rvo",

@@ -3,7 +3,9 @@
 import io
 import json
 import urllib.parse
+import urllib.request
 import zipfile
+from http.client import HTTPMessage
 
 import pytest
 
@@ -192,3 +194,151 @@ def test_rvo_pull_unpacks_a_7z_and_records_its_licence(capsys, tmp_path):
 
 def test_unknown_rvo_dataset_is_not_found():
     assert cli.main(["rvo", "pull", "nope"]) == cli.NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "name", ["../../precious", "/abs/path", "", "..", "a/b", "A", "x.partial"]
+)
+def test_a_dataset_name_cannot_leave_the_mirror(name, quarry_home, tmp_path_factory):
+    outside = quarry_home.parent / "precious"
+    outside.mkdir(exist_ok=True)
+    (outside / "keep.txt").write_text("keep")
+    fake = FakeBGS([(0.2, 0.2)])
+    c, _ = client(fake)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["bgs", "pull", name, "--bbox", "0,0,1,1"], client=c)
+    assert exit_info.value.code == 2
+    assert not fake.calls
+    assert (outside / "keep.txt").read_text() == "keep"
+    with pytest.raises(store.BadName):
+        store.dataset_dir("bgs", name)
+
+
+def test_a_pull_does_not_disturb_other_datasets(quarry_home):
+    c, _ = client(FakeBGS([(0.2, 0.2)]))
+    for name in ("a-partial", "a"):
+        assert cli.main(["bgs", "pull", name, "--bbox", "0,0,1,1"], client=c) == cli.OK
+    assert (quarry_home / "bgs" / "a-partial" / "dataset.json").exists()
+    assert not list((quarry_home / "bgs").glob(".*"))  # no staging folder left behind
+
+
+def test_a_body_that_is_not_a_zip_is_an_upstream_failure(quarry_home):
+    def not_a_zip(url, timeout):
+        if "count_only" in url:
+            return 200, json.dumps({"count": 1}).encode(), {}
+        return 200, b"<html>maintenance</html>", {}
+
+    c, _ = client(not_a_zip)
+    assert (
+        cli.main(["bgs", "pull", "site", "--bbox", "0,0,1,1"], client=c) == cli.UPSTREAM
+    )
+    assert not list((quarry_home / "bgs").iterdir())
+
+
+def test_a_body_cut_short_is_retried():
+    import http.client
+
+    calls = []
+
+    def flaky(url, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"par")
+        return 200, b"ok", {}
+
+    c, _ = client(flaky)
+    assert c.get("https://agsapi.bgs.ac.uk/x") == b"ok"
+
+
+@pytest.mark.parametrize("value", ["nan", "-5", "inf", "soon"])
+def test_a_nonsense_retry_after_is_ignored(value):
+    replies = iter([(503, b"", {"Retry-After": value}), (200, b"ok", {})])
+    c, sleeps = client(lambda u, t: next(replies))
+    assert c.get("https://agsapi.bgs.ac.uk/x") == b"ok"
+    assert all(s == s and 0 < s < 1e6 for s in sleeps)
+
+
+def test_an_oversize_response_is_not_downloaded_again():
+    def huge(url, timeout):
+        raise UpstreamError("response larger than the cap")
+
+    c, _ = client(huge)
+    with pytest.raises(UpstreamError):
+        c.get("https://agsapi.bgs.ac.uk/x")
+    assert c.requests_made == 1
+
+
+def test_a_redirect_off_the_allowed_hosts_is_refused():
+    from laterite_quarry.http import _NoStrayRedirects
+
+    request = urllib.request.Request("https://agsapi.bgs.ac.uk/x")
+    args = (request, io.BytesIO(), 302, "Found", HTTPMessage())
+    handler = _NoStrayRedirects()
+    with pytest.raises(UpstreamError):
+        handler.redirect_request(*args, "http://example.com/x")
+    with pytest.raises(UpstreamError):
+        handler.redirect_request(*args, "https://example.com/x")
+    assert handler.redirect_request(*args, "https://agsapi.bgs.ac.uk/y") is not None
+
+
+def test_a_broken_record_reads_as_not_mirrored_and_is_reported(capsys, quarry_home):
+    c, _ = client(FakeBGS([(0.2, 0.2)]))
+    cli.main(["bgs", "pull", "good", "--bbox", "0,0,1,1"], client=c)
+    for name, text in (("cut", '{"source": "bgs", "na'), ("empty", "{}")):
+        (quarry_home / "bgs" / name).mkdir()
+        (quarry_home / "bgs" / name / "dataset.json").write_text(text)
+    capsys.readouterr()
+    assert cli.main(["list", "--agent"]) == cli.OK
+    out = json.loads(capsys.readouterr().out)
+    assert [r["name"] for r in out["results"]] == ["good"]
+    assert out["meta"]["unreadable_records"] == 2
+    assert cli.main(["cite", "bgs/cut"]) == cli.NOT_FOUND
+    assert cli.main(["doctor"]) == cli.OK
+
+
+def test_check_reports_an_unreadable_file_and_carries_on(capsys):
+    c, _ = client(FakeBGS([(0.2, 0.2)]))  # the fake's "proj.ags" is not AGS4
+    cli.main(["bgs", "pull", "site", "--bbox", "0,0,1,1"], client=c)
+    capsys.readouterr()
+    assert cli.main(["check", "bgs/site", "--agent"]) == cli.BAD_DATA
+    out = json.loads(capsys.readouterr().out)
+    assert out["meta"]["unreadable"] == 1 and "unreadable" in out["results"][0]
+
+
+def test_select_works_on_a_single_result_and_implies_json(capsys):
+    assert cli.main(["doctor", "--select", "version"]) == cli.OK
+    assert list(json.loads(capsys.readouterr().out)["results"]) == ["version"]
+
+
+def test_bbox_may_be_given_twice_and_flags_are_not_abbreviated(capsys):
+    c, _ = client(FakeBGS([(-0.5, 51.5)]))
+    argv = ["bgs", "count", "--bbox", "-9,51,-8,52", "--bbox", "-1,51,0,52"]
+    assert cli.main(argv, client=c) == cli.OK
+    assert "1 boreholes" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["bgs", "count", "--bb", "-1,51,0,52"], client=c)
+
+
+def test_a_duplicate_archive_member_is_kept_once(capsys):
+    def twice(url, timeout):
+        if "count_only" in url:
+            return 200, json.dumps({"count": 1}).encode(), {}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("p.ags", "one")
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                z.writestr("p.ags", "two")
+        return 200, buf.getvalue(), {}
+
+    c, _ = client(twice)
+    assert (
+        cli.main(["bgs", "pull", "site", "--bbox", "0,0,1,1", "--agent"], client=c)
+        == cli.OK
+    )
+    out = json.loads(capsys.readouterr().out)["results"]
+    assert out["files"] == ["cell000/p.ags"] and out["refused_archive_members"] == 1
+
+
+def test_safe_member_refuses_a_windows_drive():
+    assert store.safe_member("C:\\x.ags") is None
+    assert store.safe_member("C:/x.ags") is None

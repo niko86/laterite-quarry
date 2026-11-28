@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import urllib.parse
 import zipfile
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import store
 from .http import PoliteClient, UpstreamError
@@ -94,6 +96,35 @@ def _split(client: PoliteClient, b: Bbox, n: int, depth: int, out: Plan) -> None
         _split(client, q, count(client, q), depth + 1, out)
 
 
+def _unpack_cells(client: PoliteClient, p: Plan, stage: Path) -> tuple[list[str], int]:
+    files: list[str] = []
+    refused = 0
+    unpacked = 0
+    for i, (cell, _n) in enumerate(p.cells):
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(client.get(_url(cell, False))))
+        except zipfile.BadZipFile as e:
+            raise UpstreamError("BGS answered with something that is not a zip") from e
+        seen: set[str] = set()
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            member = store.safe_member(info.filename)
+            # A second member of the same name would overwrite the first.
+            if member is None or str(member) in seen:
+                refused += 1
+                continue
+            seen.add(str(member))
+            unpacked += info.file_size
+            if unpacked > store.MAX_UNPACKED_BYTES:
+                raise store.UnsafeArchive("BGS export expands past the unpack limit")
+            target = stage / f"cell{i:03d}" / member
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.read(info))
+            files.append(str(target.relative_to(stage)))
+    return files, refused
+
+
 def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
     """Download every planned cell into the mirror and write its record.
 
@@ -103,31 +134,20 @@ def pull(client: PoliteClient, name: str, b: Bbox, p: Plan) -> dict:
     """
     directory = store.dataset_dir("bgs", name)
     stage = store.staging(directory)
-    files: list[str] = []
-    refused = 0
-    unpacked = 0
-    for i, (cell, _n) in enumerate(p.cells):
-        archive = zipfile.ZipFile(io.BytesIO(client.get(_url(cell, False))))
-        for info in archive.infolist():
-            if info.is_dir():
-                continue
-            member = store.safe_member(info.filename)
-            if member is None:
-                refused += 1
-                continue
-            unpacked += info.file_size
-            if unpacked > store.MAX_UNPACKED_BYTES:
-                raise store.UnsafeArchive("BGS export expands past the unpack limit")
-            target = stage / f"cell{i:03d}" / member
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(info))
-            files.append(str(target.relative_to(stage)))
+    try:
+        files, refused = _unpack_cells(client, p, stage)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
     fetched = store.now()
     record = {
         "source": "bgs",
         "name": name,
         "bbox": list(b),
         "boreholes": p.total,
+        # If the service counts a borehole on a shared cell edge in both cells,
+        # this exceeds `boreholes` and those holes are mirrored twice.
+        "boreholes_in_cells": sum(n for _c, n in p.cells),
         "cells": len(p.cells),
         "skipped_cells": [{"bbox": list(c), "boreholes": n} for c, n in p.skipped],
         "refused_archive_members": refused,

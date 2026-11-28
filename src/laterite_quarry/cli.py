@@ -1,9 +1,10 @@
 """``quarry``: pull public AGS4 datasets into a local mirror, politely.
 
 Exit codes follow ``lat`` where the meaning is shared: 0 ok · 1 findings
-(``check``) · 2 usage error · 3 not found · 5 a pull refused by its own size
-cap, or a missing optional dependency · 7 the upstream site failed or the
-request budget ran out.
+(``check``) · 2 usage error · 3 not found, or a file could not be read or
+written · 4 ``check`` met a file it could not read as AGS4 · 5 a pull refused
+by its own size cap, or a missing optional dependency · 7 the upstream site
+failed, the request budget ran out, or a request or archive was refused.
 
 Every command prints a provenance envelope under ``--json``:
 ``{"meta": {"source": "live" | "local", ...}, "results": ...}``. ``--agent`` is
@@ -20,7 +21,14 @@ from pathlib import Path
 from . import __version__, bgs, rvo, store
 from .http import USER_AGENT, BudgetExceeded, PoliteClient, Refused, UpstreamError
 
-OK, FINDINGS, NOT_FOUND, BAD_ARGS, UPSTREAM = 0, 1, 3, 5, 7
+OK, FINDINGS, NOT_FOUND, BAD_DATA, BAD_ARGS, UPSTREAM = 0, 1, 3, 4, 5, 7
+
+
+def _name(text: str) -> str:
+    try:
+        return store.check_name(text)
+    except store.BadName as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _bbox(text: str) -> bgs.Bbox:
@@ -53,19 +61,29 @@ def _build_parser() -> argparse.ArgumentParser:
         "--budget", type=int, default=40, help="most requests this run may make"
     )
 
-    p = argparse.ArgumentParser(prog="quarry", description=__doc__.split("\n\n")[0])
+    p = argparse.ArgumentParser(
+        prog="quarry", description=__doc__.split("\n\n")[0], allow_abbrev=False
+    )
     p.add_argument("--version", action="version", version=f"quarry {__version__}")
     sub = p.add_subparsers(dest="verb", required=True)
 
     b = sub.add_parser(
-        "bgs", help="British Geological Survey AGS export"
+        "bgs", allow_abbrev=False, help="British Geological Survey AGS export"
     ).add_subparsers(dest="action", required=True)
-    c = b.add_parser("count", parents=[common, net], help="count boreholes in an area")
+    c = b.add_parser(
+        "count",
+        allow_abbrev=False,
+        parents=[common, net],
+        help="count boreholes in an area",
+    )
     c.add_argument("--bbox", type=_bbox, required=True)
     pl = b.add_parser(
-        "pull", parents=[common, net], help="download an area into the mirror"
+        "pull",
+        allow_abbrev=False,
+        parents=[common, net],
+        help="download an area into the mirror",
     )
-    pl.add_argument("name", help="what to call this dataset locally")
+    pl.add_argument("name", type=_name, help="what to call this dataset locally")
     pl.add_argument("--bbox", type=_bbox, required=True)
     pl.add_argument(
         "--max-holes", type=int, default=200, help="refuse areas holding more than this"
@@ -78,38 +96,57 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     r = sub.add_parser(
-        "rvo", help="RVO offshore wind datasets (curated list)"
+        "rvo", allow_abbrev=False, help="RVO offshore wind datasets (curated list)"
     ).add_subparsers(dest="action", required=True)
-    r.add_parser("list", parents=[common], help="list the catalogue")
+    r.add_parser(
+        "list", allow_abbrev=False, parents=[common], help="list the catalogue"
+    )
     rp = r.add_parser(
-        "pull", parents=[common, net], help="download one catalogue dataset"
+        "pull",
+        allow_abbrev=False,
+        parents=[common, net],
+        help="download one catalogue dataset",
     )
     rp.add_argument("name")
     rp.add_argument("--dry-run", action="store_true")
     rp.add_argument("--refresh", action="store_true")
 
-    sub.add_parser("list", parents=[common], help="list mirrored datasets")
+    sub.add_parser(
+        "list", allow_abbrev=False, parents=[common], help="list mirrored datasets"
+    )
     ci = sub.add_parser(
-        "cite", parents=[common], help="licence and attribution for a dataset"
+        "cite",
+        allow_abbrev=False,
+        parents=[common],
+        help="licence and attribution for a dataset",
     )
     ci.add_argument("dataset", help="source/name, e.g. bgs/euston")
     ch = sub.add_parser(
-        "check", parents=[common], help="validate a mirrored dataset with laterite"
+        "check",
+        allow_abbrev=False,
+        parents=[common],
+        help="validate a mirrored dataset with laterite",
     )
     ch.add_argument("dataset")
     sub.add_parser(
-        "doctor", parents=[common], help="show configuration; makes no requests"
+        "doctor",
+        allow_abbrev=False,
+        parents=[common],
+        help="show configuration; makes no requests",
     )
     return p
 
 
 def _emit(args: argparse.Namespace, meta: dict, results: object, text: str) -> None:
-    if args.select and isinstance(results, list):
+    if args.select:
         keep = args.select.split(",")
-        results = [{k: row[k] for k in keep if k in row} for row in results]
+        if isinstance(results, list):
+            results = [{k: row[k] for k in keep if k in row} for row in results]
+        elif isinstance(results, dict):
+            results = {k: results[k] for k in keep if k in results}
     if args.agent:
         print(json.dumps({"meta": meta, "results": results}, separators=(",", ":")))
-    elif args.json:
+    elif args.json or args.select:  # selecting fields only means something as JSON
         print(json.dumps({"meta": meta, "results": results}, indent=2))
     else:
         print(text)
@@ -121,9 +158,10 @@ def _client(args: argparse.Namespace) -> PoliteClient:
 
 def _find(dataset: str) -> tuple[Path, dict] | None:
     source, _, name = dataset.partition("/")
-    if not name:
+    try:
+        directory = store.dataset_dir(source, name)
+    except store.BadName:
         return None
-    directory = store.dataset_dir(source, name)
     record = store.read_record(directory)
     return (directory, record) if record else None
 
@@ -231,12 +269,20 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
         return OK
 
     if args.verb == "list":
-        rows = store.records()
+        rows, broken = store.records()
         text = "\n".join(
             f"{r['source']}/{r['name']:<20} {len(r['files']):>4} files  {r['fetched_at']}"
             for r in rows
         )
-        _emit(args, local, rows, text or "nothing mirrored yet")
+        note = (
+            f"\n{broken} dataset folder(s) without a readable record" if broken else ""
+        )
+        _emit(
+            args,
+            {**local, "unreadable_records": broken},
+            rows,
+            (text or "nothing mirrored yet") + note,
+        )
         return OK
 
     if args.verb == "doctor":
@@ -244,7 +290,7 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             "version": __version__,
             "home": str(store.home()),
             "user_agent": USER_AGENT,
-            "mirrored": len(store.records()),
+            "mirrored": len(store.records()[0]),
         }
         _emit(args, local, info, "\n".join(f"{k}: {v}" for k, v in info.items()))
         return OK
@@ -270,12 +316,17 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
     # check
     import laterite
 
-    rows, errors, skipped = [], 0, 0
+    rows, errors, skipped, unreadable = [], 0, 0, 0
     for rel in record["files"]:
         if not rel.lower().endswith(".ags"):
             skipped += 1
             continue
-        report = laterite.read(directory / rel).validate().report
+        try:
+            report = laterite.read(directory / rel).validate().report
+        except Exception as e:
+            unreadable += 1
+            rows.append({"file": rel, "unreadable": f"{type(e).__name__}: {e}"})
+            continue
         errors += report.errors
         rows.append(
             {
@@ -286,15 +337,20 @@ def _run(args: argparse.Namespace, client: PoliteClient | None = None) -> int:
             }
         )
     text = "\n".join(
-        f"{r['errors']:>6} errors {r['warnings']:>4} warnings  {r['file']}"
+        f"  unreadable: {r['unreadable']}  {r['file']}"
+        if "unreadable" in r
+        else f"{r['errors']:>6} errors {r['warnings']:>4} warnings  {r['file']}"
         for r in rows
     )
     _emit(
         args,
-        {**local, "skipped_non_ags": skipped},
+        {**local, "skipped_non_ags": skipped, "unreadable": unreadable},
         rows,
-        f"{text}\n{len(rows)} AGS file(s) checked, {skipped} non-AGS file(s) skipped",
+        f"{text}\n{len(rows) - unreadable} AGS file(s) checked, {unreadable} unreadable, "
+        f"{skipped} non-AGS file(s) skipped",
     )
+    if unreadable:
+        return BAD_DATA
     return FINDINGS if errors else OK
 
 
@@ -302,16 +358,20 @@ def main(argv: list[str] | None = None, client: PoliteClient | None = None) -> i
     argv = list(sys.argv[1:] if argv is None else argv)
     # Most of Britain is west of Greenwich, so a bbox usually starts with a minus
     # sign, which argparse would read as an option. Bind the value to its flag.
-    for i in range(len(argv) - 1):
+    i = 0
+    while i < len(argv) - 1:
         if argv[i] == "--bbox":
             argv[i : i + 2] = [f"--bbox={argv[i + 1]}"]
-            break
+        i += 1
     args = _build_parser().parse_args(argv)
     try:
         return _run(args, client)
     except (UpstreamError, BudgetExceeded, Refused, store.UnsafeArchive) as e:
         print(f"quarry: {e}", file=sys.stderr)
         return UPSTREAM
+    except OSError as e:
+        print(f"quarry: {e}", file=sys.stderr)
+        return NOT_FOUND
 
 
 if __name__ == "__main__":

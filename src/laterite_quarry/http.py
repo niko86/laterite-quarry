@@ -8,12 +8,16 @@ per run, and a User-Agent that says who is calling and where to complain.
 
 from __future__ import annotations
 
+import http.client
+import math
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from http.client import HTTPMessage
+from typing import IO
 
 from . import REPO_URL, __version__
 
@@ -42,13 +46,43 @@ class BudgetExceeded(Exception):
     """This run asked for more requests than it said it would make."""
 
 
+def allowed(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" and parts.netloc in ALLOWED_HOSTS
+
+
+class _NoStrayRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only if it stays on https and on an allowed host.
+
+    Without this, the allow-list would cover only the first URL: urllib follows
+    a redirect to anywhere, including plain http.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if not allowed(newurl):
+            raise UpstreamError(f"refusing a redirect to {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_NoStrayRedirects)
+
+
 def _urlopen(url: str, timeout: float) -> tuple[int, bytes, dict[str, str]]:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             body = resp.read(MAX_BYTES + 1)
             if len(body) > MAX_BYTES:
-                raise OSError(f"response larger than {MAX_BYTES} bytes")
+                # Not transient: asking again would only download it all again.
+                raise UpstreamError(f"response larger than {MAX_BYTES} bytes ({url})")
             return resp.status, body, dict(resp.headers.items())
     except urllib.error.HTTPError as e:
         return e.code, e.read(), dict(e.headers.items())
@@ -67,9 +101,8 @@ class PoliteClient:
     _last: dict[str, float] = field(default_factory=dict)
 
     def get(self, url: str) -> bytes:
-        parts = urllib.parse.urlsplit(url)
-        host = parts.netloc
-        if parts.scheme != "https" or host not in ALLOWED_HOSTS:
+        host = urllib.parse.urlsplit(url).netloc
+        if not allowed(url):
             raise Refused(f"refusing {url!r}: only https to {sorted(ALLOWED_HOSTS)}")
         last_error = "no attempt made"
         for attempt in range(self.max_retries + 1):
@@ -83,7 +116,8 @@ class PoliteClient:
             retry_after = 0.0
             try:
                 status, body, headers = self.opener(url, self.timeout)
-            except OSError as e:  # resets, timeouts, DNS: all transient here
+            except (OSError, http.client.HTTPException) as e:
+                # Resets, timeouts, DNS and bodies cut short: all transient here.
                 last_error = f"{type(e).__name__}: {e}"
             else:
                 if status == 200:
@@ -109,7 +143,10 @@ def _retry_after(headers: dict[str, str]) -> float:
     for k, v in headers.items():
         if k.lower() == "retry-after":
             try:
-                return min(float(v), 300.0)
+                seconds = float(v)
             except ValueError:
                 return 0.0
+            return (
+                min(seconds, 300.0) if math.isfinite(seconds) and seconds > 0 else 0.0
+            )
     return 0.0
