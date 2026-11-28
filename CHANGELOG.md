@@ -1,8 +1,10 @@
 # Changelog
 
-Notable changes to laterite-quarry. Not yet released.
+Notable changes to laterite-quarry.
 
-## Unreleased
+## 0.1.0 - 2026-11-28
+
+First release.
 
 - `quarry bgs count` / `bgs pull`: BGS AGS exports by bounding box, planned into
   cells when an area holds more than the export limit.
