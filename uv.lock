@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.13'",
@@ -317,18 +317,18 @@ wheels = [
 
 [[package]]
 name = "laterite"
-version = "0.17.1"
+version = "0.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "duckdb" },
     { name = "polars" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d7/25/2c8766b2ad5e5112ba266bc776603c02f5fd72511049954902b20004eb65/laterite-0.17.1.tar.gz", hash = "sha256:3b48d35d3a63c61836f9a2bd71ac681839478389df819e0f4b248fa7e67c636e", size = 882848, upload-time = "2026-11-25T23:13:26.015Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/76/d50a2611b2d1b6b23821cefc085ac798045689d29f7f4eba27d10761271d/laterite-0.20.0.tar.gz", hash = "sha256:1eab633fd40396e87811852ec9643450a49a2b322e75a41591a34eabb8c9195d", size = 1026184, upload-time = "2026-12-17T21:38:44.921Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/2f/378b782b8e5e96e46ea8ee1b1adf51f76481b6c832f9115cc777d6f9548a/laterite-0.17.1-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:a441338fbf39e515966707f7d8bdf5500b5f46d770cbc2a88fc3e4bc02084d4d", size = 6562439, upload-time = "2026-11-25T23:13:19.3Z" },
-    { url = "https://files.pythonhosted.org/packages/21/d7/a1e3750f30aaf9a91d50f1f0759a28b5062f7bd4782a549f9b782f3de7f0/laterite-0.17.1-cp312-abi3-manylinux2014_aarch64.whl", hash = "sha256:dfe42f0217a4e99d1eb8428262cf82daea8a333ef6d4a7288435f09f69c0d5da", size = 6841155, upload-time = "2026-11-25T23:13:20.97Z" },
-    { url = "https://files.pythonhosted.org/packages/c6/6d/c459b93a417b0f0cbaebf3fe19f24ec04bcbff395afc657bbc875ff1ff3e/laterite-0.17.1-cp312-abi3-manylinux2014_x86_64.whl", hash = "sha256:6d85298ce9b1a78da67ad6590e461f82cce9dd9b47eb8b292a3c67d49cc7be22", size = 7393619, upload-time = "2026-11-25T23:13:22.662Z" },
-    { url = "https://files.pythonhosted.org/packages/90/9f/4ff53f71d23de51f88d02e6869c7d883125f5d49839de65989a411f3da82/laterite-0.17.1-cp312-abi3-win_amd64.whl", hash = "sha256:d3570fc7316c11921100568c2bb20fec4983292b56cffda4a5650a6b440e26ed", size = 7582502, upload-time = "2026-11-25T23:13:24.49Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/69/acf7ff81770ae462ea4bf3ff1cb6a5743bc5f0adf9f8f5d8309a0a3ded65/laterite-0.20.0-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:a82c791f856ad206f4d28f945c45d74610ae38f880b133cb0bf15b14d8804d8b", size = 6997600, upload-time = "2026-12-17T21:38:37.095Z" },
+    { url = "https://files.pythonhosted.org/packages/94/09/7ae8b4947006d1e6e67b298098b8c174083f9e15a8e245b1b4f2269617e8/laterite-0.20.0-cp312-abi3-manylinux2014_aarch64.whl", hash = "sha256:5ae6773d01f971474031003d27886bd2b95c05719b87f58bef5707380480462c", size = 7268375, upload-time = "2026-12-17T21:38:39.229Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/49/1280b8cb898d25464b9b30c8bef622c42412cde7ae3e0cc8c769dd005884/laterite-0.20.0-cp312-abi3-manylinux2014_x86_64.whl", hash = "sha256:c14668536d24d0551e344c22364b391fe3128a04ba0f47a8a6fd75e0e6102b31", size = 7833824, upload-time = "2026-12-17T21:38:41.136Z" },
+    { url = "https://files.pythonhosted.org/packages/13/42/cb5c51dbf3308975e0c853aeb510b98ec547737ae0fe9a3eda258788df56/laterite-0.20.0-cp312-abi3-win_amd64.whl", hash = "sha256:841799539237a8c3aa0bbd5707b5f1d576199d84694c791f79aa7463644449d2", size = 8069314, upload-time = "2026-12-17T21:38:43.199Z" },
 ]
 
 [[package]]
